@@ -299,7 +299,7 @@ def validation_ordering_and_named_preview(api: Api) -> None:
     expect(status == 404 and body["error"]["param"] == "model",
            f"named preview unknown malformed media: {status} {body}")
 
-    # WP41-1: Named preview on an installed text-only model rejects image input with 404.
+    # WP-76: Named preview on an installed text-only model rejects image input with 400 (not 404).
     text_only_inst = next(
         (r["id"] for r in catalog_rows
          if r.get("installed") is True and "completion" in r.get("capabilities", [])
@@ -312,7 +312,7 @@ def validation_ordering_and_named_preview(api: Api) -> None:
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PIXEL}"}},
         ]}]
         status, _, body = call(api, "POST", ROUTE, {"model": text_only_inst, "messages": img_msg})
-        expect(status == 404 and body["error"]["param"] == "model",
+        expect(status == 400 and body["error"]["param"] == "model",
                f"named preview text-only {text_only_inst} with image: {status} {body}")
 
     expect(ps_models(api) == ps_before, "validation/preview changed /api/ps")
@@ -778,7 +778,7 @@ def q3_warm_r2t2_default_and_transcription(api: Api) -> None:
     if auto_mode() == "on":
         st_a, _, raw_a = raw_request(api, "POST", ROUTE, json.dumps({"model": "auto", "messages": audio_msgs}).encode())
         body_a = json.loads(raw_a)
-        expect((st_a == 200 and body_a.get("model") != r2t2_tag) or (st_a == 404 and body_a.get("error", {}).get("param") == "model"),
+        expect((st_a == 200 and body_a.get("model") != r2t2_tag) or (st_a in (400, 404) and body_a.get("error", {}).get("param") == "model"),
                f"literal auto audio /v1/route: {st_a} {body_a}")
 
     # 3. Transcription still succeeds afterward.
@@ -806,7 +806,7 @@ def disjoint_capabilities_return_404(api: Api) -> None:
     }
     for path in (ROUTE, CHAT):
         status, _, body = call(api, "POST", path, payload)
-        expect(status == 404 and body["error"]["param"] == "model", f"disjoint {path}: {status} {body}")
+        expect(status == 400 and body["error"]["param"] == "model", f"disjoint {path}: {status} {body}")
 
 
 @case(tier="manual", os_reviewed=OS_REVIEWED)
@@ -996,7 +996,7 @@ def tool_image_history_routing(api: Api) -> None:
                 if path == CHAT:
                     expect("red" in body["choices"][0]["message"]["content"].lower(), str(body))
             else:
-                expect(status == 404 and "ordered tool images" in body["error"]["message"], f"{path}: {status} {body}")
+                expect(status == 400 and "ordered tool images" in body["error"]["message"], f"{path}: {status} {body}")
     if pool == "e2b":
         expect(state() == before, "auto refusal changed resident or installed models")
 
@@ -1075,9 +1075,9 @@ def candidate_context_fit_tool_history(api: Api) -> None:
     if cands4 and all((c.get("context_length") or 0) <= 2048 for c in cands4.values()):
         st640, _, prev640 = call(api, "POST", ROUTE, archive_payload(640))
         if all(c.get("context_check") == "exact" for c in cands4.values()):
-            expect(st640 == 404, f"640-ID preview should refuse 404 when all exact at ctx<=2048, got {st640} {prev640}")
+            expect(st640 == 400, f"640-ID preview should refuse 400 when all exact at ctx<=2048, got {st640} {prev640}")
             st640_chat, _, chat640 = call(api, "POST", CHAT, archive_payload(640))
-            expect(st640_chat == 404, f"640-ID auto chat should refuse 404 when all exact at ctx<=2048, got {st640_chat} {chat640}")
+            expect(st640_chat == 400, f"640-ID auto chat should refuse 400 when all exact at ctx<=2048, got {st640_chat} {chat640}")
         else:
             expect(st640 == 200, f"640-ID preview with cold peer failed: {st640} {prev640}")
             cands640 = {c["id"]: c for c in prev640.get("candidates") or []}

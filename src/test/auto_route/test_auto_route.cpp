@@ -701,12 +701,12 @@ void test_wp57_per_candidate_context_fit() {
         const auto sig = extract_request_signals(req, false);
         CHECK(sig.requested_output_tokens == 64);
         CHECK(sig.estimated_prompt_tokens <= 2048);
-        // Native NPU ("flm") caps decode at MAX_L (finish_reason="length") instead of returning 400:
-        // both estimated and exact (offered 34 >= 1) remain eligible, reporting max_output_tokens=34.
-        CHECK(select_route(sig, std::nullopt, {c4}, dev, settings).ok);
+        // WP-76 strict cross-backend parity: native NPU ("flm") enforces prompt + requested_output <= cap
+        // identically to OGA/core (no silent HTTP 200 truncation).
+        CHECK(!select_route(sig, std::nullopt, {c4}, dev, settings).ok);
         c4.context_fit = CandidateContextFit{ContextCheckSource::Exact, 2014, offered_output_tokens({2014, 4, 4, 2048, 2048, false}), ""};
-        const auto r_npu_cap = select_route(sig, std::nullopt, {c4}, dev, settings);
-        CHECK(r_npu_cap.ok && r_npu_cap.evaluations[0].max_output_tokens == 34);
+        const auto r_npu_strict = select_route(sig, std::nullopt, {c4}, dev, settings);
+        CHECK(!r_npu_strict.ok && r_npu_strict.evaluations[0].max_output_tokens == 34);
         // NPU still rejects when prompt leaves 0 output tokens (offered == 0).
         c4.context_fit = CandidateContextFit{ContextCheckSource::Exact, 2048, offered_output_tokens({2048, 4, 4, 2048, 2048, false}), ""};
         CHECK(!select_route(sig, std::nullopt, {c4}, dev, settings).ok);
@@ -835,14 +835,13 @@ void test_wp57_per_candidate_context_fit() {
         CHECK(npu_only.evaluations.size() == 2 && npu_only.evaluations[0].eligible && !npu_only.evaluations[1].eligible);
         CHECK(npu_only.evaluations[1].rejected_reason == "missing:context_length");
 
-        // With max_tokens=13: OGA GPU is excluded (3 < 13 -> 400 on named GPU Chat),
-        // while native NPU caps output at offered=12 (200 finish_reason="length" on named NPU Chat) -> selects NPU.
+        // With max_tokens=13: BOTH OGA GPU (3 < 13) and NPU flm (12 < 13) are disqualified under WP-76 parity.
         RequestSignals too_much_out = no_budget;
         too_much_out.requested_output_tokens = 13;
-        const auto npu_capped = select_route(too_much_out, std::nullopt, {c4, c9}, dev, settings);
-        CHECK(npu_capped.ok && npu_capped.model == "qwen3.5:4b" && npu_capped.rule == "single-candidate");
-        CHECK(npu_capped.evaluations[0].eligible && npu_capped.evaluations[0].max_output_tokens == 12);
-        CHECK(!npu_capped.evaluations[1].eligible && npu_capped.evaluations[1].rejected_reason == "missing:context_length");
+        const auto both_strict = select_route(too_much_out, std::nullopt, {c4, c9}, dev, settings);
+        CHECK(!both_strict.ok);
+        CHECK(!both_strict.evaluations[0].eligible && both_strict.evaluations[0].max_output_tokens == 12);
+        CHECK(!both_strict.evaluations[1].eligible && both_strict.evaluations[1].rejected_reason == "missing:context_length");
         // When NPU prompt leaves 0 output tokens too (offered=0), neither fits -> 404.
         auto c4_full = c4;
         c4_full.context_fit = CandidateContextFit{ContextCheckSource::Exact, 2048, offered_output_tokens({2048, 4, 4, 2048, 2048, false}), ""};
@@ -916,8 +915,8 @@ void test_wp57_per_candidate_context_fit() {
         CHECK(!r_keep_npu.evaluations[1].eligible && r_keep_npu.evaluations[1].context_source == ContextCheckSource::Estimated);
         CHECK(r_keep_npu.evaluations[1].rejected_reason == "missing:context_length");
 
-        // 6b. Warm GPU ("oga-hipep", ctx=2048) + Cold NPU ("flm", ctx=2048):
-        //     Turn 1 picks Cold NPU; Turn 2 (now NPU is Warm, GPU is Cold) STILL picks NPU -> zero ping-pong!
+        // 6b. Warm GPU ("oga-hipep", ctx=2048) + Cold NPU ("flm", ctx=2048) under strict parity:
+        //     BOTH reject 500 + 4096 > 2048 (zero silent truncation and zero ping-pong).
         auto cold_npu = make_candidate("qwen3.5:4b", "npu", "4B", true, false, true, true, 2048, true, false, false);
         auto warm_gpu = make_candidate("qwen3.5-oga-hipep:9b", "gpu", "9B", true, false, true, true, 2048, true, true, true);
         cold_npu.context_fit = CandidateContextFit{ContextCheckSource::Estimated, 500, std::nullopt, ""};
@@ -926,9 +925,10 @@ void test_wp57_per_candidate_context_fit() {
         gpu_only.warm_gpu_tag = "qwen3.5-oga-hipep:9b";
         gpu_only.default_tag = "qwen3.5-oga-hipep:9b";
         const auto r_turn1 = select_route(big_out, std::nullopt, {cold_npu, warm_gpu}, gpu_only, settings);
-        CHECK(r_turn1.ok && r_turn1.model == "qwen3.5:4b" && r_turn1.rule == "single-candidate");
-        const auto r_turn2 = select_route(big_out, std::nullopt, {warm_npu, cold_gpu}, npu_only, settings);
-        CHECK(r_turn2.ok && r_turn2.model == "qwen3.5:4b" && r_turn2.rule == "single-candidate");
+        CHECK(!r_turn1.ok);
+        // Relaxed custom extension opt-out (enforces_output_budget = false) still works when explicitly set.
+        const auto r_relaxed = select_route(big_out, std::nullopt, {warm_npu, cold_gpu}, npu_only, settings);
+        CHECK(r_relaxed.ok && r_relaxed.model == "qwen3.5:4b" && r_relaxed.rule == "single-candidate");
 
         // 6c. Two strict OGA GPUs at ctx=2048 (one warm, one cold): BOTH excluded -> 404, no ping-pong,
         //     and 404 diagnostic mentions requested output tokens rather than only "500 estimated tokens".
@@ -1357,6 +1357,86 @@ int main() {
     test_single_turn_filtering();
     test_wp57_per_candidate_context_fit();
     test_wp71_capability_routing();
+    // WP-76 multi-agent / subagent routing matrix: max_output_tokens, hot-context disqualification, warm-first.
+    {
+        std::printf("WP-76 multi-agent routing, hot-context guard & warm-first\n");
+        const RouteSettings settings;
+        // 1. max_output_tokens cap disqualification
+        {
+            auto c_small_out = make_candidate("qwen3.5:4b", "npu", "4B", true, false, true, true, 32768, true, true, true);
+            c_small_out.max_output_tokens = 2048;
+            auto c_big_out = make_candidate("qwen3.5-oga-hipep:9b", "gpu", "9B", true, false, true, true, 32768, true, false, false);
+            c_big_out.max_output_tokens = 8192;
+            RequestSignals sig;
+            sig.estimated_prompt_tokens = 128;
+            sig.requested_output_tokens = 4096;
+            const auto r = select_route(sig, std::nullopt, {c_small_out, c_big_out}, {}, settings);
+            CHECK(r.ok && r.model == "qwen3.5-oga-hipep:9b");
+            CHECK(r.evaluations[0].rejected_reason == "missing:max_output_tokens");
+        }
+        // 2. Single-slot warm >=32k Parent + short/easy auto subagent burst: displacing cold candidate is blocked.
+        {
+            auto parent_warm = make_candidate("qwen3.5:9b", "npu", "9B", true, false, true, true, 65536, true, true, true);
+            auto small_cold = make_candidate("qwen3.5:2b", "npu", "2B", true, false, true, true, 32768, true, false, false);
+            small_cold.residency_block_reason = "hot_context";
+            small_cold.residency_retry_after_s = 3500;
+            small_cold.residency_block_detail = "Cannot unload 'qwen3.5:9b': 40000 cached tokens";
+            DeviceState dev;
+            dev.warm_npu_tag = "qwen3.5:9b";
+            dev.default_tag = "qwen3.5:9b";
+            RequestSignals fast_sub;
+            fast_sub.estimated_prompt_tokens = 64;
+            const auto r = select_route(fast_sub, DecisionAnswer{Difficulty::Easy, 0.99, true, 0.95},
+                                        {parent_warm, small_cold}, dev, settings);
+            CHECK(r.ok && r.model == "qwen3.5:9b");
+            CHECK(r.evaluations[1].rejected_reason == "residency:hot_context");
+        }
+        // 3. Dual-slot GPU Parent >=32k (Slot 1) + idle NPU subagent peer (Slot 0) + blocked 3rd GPU candidate.
+        {
+            auto gpu_parent = make_candidate("qwen3.5-oga-hipep:9b", "gpu", "9B", true, false, true, true, 65536, true, true, true);
+            auto npu_sub = make_candidate("qwen3.5:4b", "npu", "4B", true, false, true, true, 32768, true, true, false);
+            auto gpu_cold = make_candidate("gemma4-it-oga-hipep:12b", "gpu", "12B", true, false, true, true, 65536, true, false, false);
+            gpu_cold.residency_block_reason = "hot_context";
+            gpu_cold.residency_retry_after_s = 3400;
+            DeviceState dev;
+            dev.warm_gpu_tag = gpu_parent.tag;
+            dev.warm_npu_tag = npu_sub.tag;
+            dev.gpu_busy = true;
+            RequestSignals sub_req;
+            sub_req.estimated_prompt_tokens = 128;
+            const auto r_fast = select_route(sub_req, DecisionAnswer{Difficulty::Easy, 0.95, true, 0.95},
+                                             {gpu_parent, npu_sub, gpu_cold}, dev, settings);
+            CHECK(r_fast.ok && r_fast.model == npu_sub.tag);
+            CHECK(r_fast.evaluations[2].rejected_reason == "residency:hot_context");
+        }
+        // 4. Both slots warm >=32k + subagent needing unloaded vision model -> all candidates disqualified.
+        {
+            auto npu_text = make_candidate("qwen3:8b", "npu", "8B", false, false, true, true, 32768, true, true, true);
+            auto gpu_vision_cold = make_candidate("qwen3.5-oga-hipep:9b", "gpu", "9B", true, false, true, true, 65536, true, false, false);
+            gpu_vision_cold.residency_block_reason = "hot_context";
+            gpu_vision_cold.residency_retry_after_s = 3000;
+            gpu_vision_cold.residency_block_detail = "resident holds 36000 cached tokens";
+            RequestSignals img_sub;
+            img_sub.has_image = true;
+            img_sub.estimated_prompt_tokens = 256;
+            const auto r = select_route(img_sub, std::nullopt, {npu_text, gpu_vision_cold}, {}, settings);
+            CHECK(!r.ok);
+            CHECK(r.evaluations[0].rejected_reason == "missing:vision");
+            CHECK(r.evaluations[1].rejected_reason == "residency:hot_context");
+        }
+        // 5. Same-tier Warm-First tiebreak: warm-idle beats cold.
+        {
+            auto warm_npu = make_candidate("qwen3.5:9b", "npu", "9B", true, false, true, true, 65536, true, true, true);
+            auto cold_gpu = make_candidate("qwen3.5-oga-hipep:9b", "gpu", "9B", true, false, true, true, 65536, true, false, false);
+            DeviceState dev;
+            dev.warm_npu_tag = warm_npu.tag;
+            dev.default_tag = warm_npu.tag;
+            RequestSignals req;
+            req.estimated_prompt_tokens = 128;
+            const auto r = select_route(req, std::nullopt, {cold_gpu, warm_npu}, dev, settings);
+            CHECK(r.ok && r.model == warm_npu.tag);
+        }
+    }
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;

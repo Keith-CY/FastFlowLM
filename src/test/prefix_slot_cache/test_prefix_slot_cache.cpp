@@ -1045,6 +1045,25 @@ int main() {
     test_history_with_pictures();
     test_small_tail_not_saved();
     test_min_end_gain();
+    {
+        std::printf("max_cached_tokens tracks max across live + saved slots (multi-agent short subagent never masks long parent)\n");
+        fake_engine e;
+        PrefixSlotCache cache = make(e, 200000, 8);
+        CHECK(cache.max_cached_tokens() == 0);
+        const auto parent_prompt = seq(1, 3500);
+        prefill(cache, e, parent_prompt, 0);
+        CHECK(cache.max_cached_tokens() == 3500);
+        // Short subagent overwrites live_tokens_ with 400 tokens; saved parent slot still keeps max == 3500.
+        cache.set_live(seq(9000, 400));
+        CHECK(cache.max_cached_tokens() == 3500);
+        cache.clear_live();
+        CHECK(cache.max_cached_tokens() == 3500);
+        // Larger live context exceeds saved slots.
+        cache.set_live(seq(1, 5000));
+        CHECK(cache.max_cached_tokens() == 5000);
+        cache.forget_all();
+        CHECK(cache.max_cached_tokens() == 0);
+    }
     test_min_boundary_and_hint();
     test_budget();
     test_images();

@@ -476,10 +476,13 @@ bool Qwen3_5VL::_build_tokens(chat_meta_info_t& meta_info, lm_uniform_input_t& i
             tokens.push_back(tokens_init[i]);
         }
     }
-    if (oga) {
-        // Include the think preamble before it is trimmed from the prefill.
-        this->_shared_validate_capacity(tokens.size(), input.requested_max_new_tokens);
-    }
+    const auto req_out = input.requested_max_new_tokens.has_value()
+        ? input.requested_max_new_tokens : meta_info.requested_max_new_tokens;
+    const bool preserve = meta_info.preserve_prompt_tokens();
+    this->_shared_validate_capacity(
+        tokens.size(), req_out,
+        this->prompt_trim_tokens(preserve),
+        this->generate_engine_lead(preserve));
 
     this->profiler_list[TKOEN_ENCODE_TIME].stop(tokens.size());
     return true;

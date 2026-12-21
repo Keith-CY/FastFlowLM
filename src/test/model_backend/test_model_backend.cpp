@@ -465,6 +465,51 @@ int main() {
             "adding core leaves the flm families alone");
     RunTest(test_resolution_rejects_with_a_readable_message,
             "resolution rejects with a readable message");
+    RunTest([] {
+        using flm::backend::BatchMode;
+        using flm::backend::CachePersistence;
+        using flm::backend::CacheSlotMode;
+        using flm::backend::DeviceDomain;
+        using flm::backend::ExecutionConcurrency;
+        using flm::backend::device_class_for;
+        using flm::backend::effective_context_limit;
+        using flm::backend::make_core_traits;
+        using flm::backend::make_flm_traits;
+
+        TEST_REQUIRE(device_class_for(DeviceDomain::kNpuXrt) == "npu");
+        TEST_REQUIRE(device_class_for(DeviceDomain::kNpuHrx) == "npu");
+        TEST_REQUIRE(device_class_for(DeviceDomain::kGpuHipEp) == "gpu");
+        TEST_REQUIRE(device_class_for(DeviceDomain::kGpuGeneric) == "gpu");
+        TEST_REQUIRE(device_class_for(DeviceDomain::kCpu) == "cpu");
+        TEST_REQUIRE(device_class_for(DeviceDomain::kUnknown).empty());
+
+        const auto flm_v2 = make_flm_traits(/*disk_spillable=*/true, 16377, BatchMode::kContinuousBatch);
+        TEST_REQUIRE(flm_v2.needs_npu_xclbin && flm_v2.needs_npu_device);
+        TEST_REQUIRE(flm_v2.max_context_length == 16377);
+        TEST_REQUIRE(flm_v2.capabilities.max_context_length == 16377);
+        TEST_REQUIRE(flm_v2.capabilities.xclbin_slots_required == 1);
+        TEST_REQUIRE(flm_v2.capabilities.concurrency == ExecutionConcurrency::kSerialPerDevice);
+        TEST_REQUIRE(flm_v2.capabilities.cache_slot_mode == CacheSlotMode::kPrefixSlotSnapshots);
+        TEST_REQUIRE(flm_v2.capabilities.cache_persistence == CachePersistence::kDiskSpillable);
+        TEST_REQUIRE(flm_v2.capabilities.batch_mode == BatchMode::kContinuousBatch);
+        TEST_REQUIRE(flm_v2.capabilities.strict_capacity_enforcement);
+        TEST_REQUIRE(flm_v2.features.bits == 0);
+
+        const auto core = make_core_traits(32768);
+        TEST_REQUIRE(!core.needs_npu_xclbin && !core.supports_preemption && core.needs_npu_device);
+        TEST_REQUIRE(core.capabilities.xclbin_slots_required == 0);
+        TEST_REQUIRE(core.capabilities.cache_slot_mode == CacheSlotMode::kSingleContext);
+        TEST_REQUIRE(core.capabilities.cache_persistence == CachePersistence::kNone);
+        TEST_REQUIRE(core.capabilities.strict_capacity_enforcement);
+
+        TEST_REQUIRE(effective_context_limit(flm_v2, 32768) == 16377);
+        TEST_REQUIRE(effective_context_limit(flm_v2, 8192) == 8192);
+        TEST_REQUIRE(effective_context_limit(BackendTraits{}, 131072) == 131072);
+        TEST_REQUIRE(effective_context_limit(BackendTraits{}, 0) == 0);
+
+        StubBackend stub("flm");
+        TEST_REQUIRE(stub.cached_context_tokens() == 0);
+    }, "BackendCapabilities contract, device_class_for, effective_context_limit, cached_context_tokens");
     std::cout << "All model backend tests passed\n";
     return 0;
 }

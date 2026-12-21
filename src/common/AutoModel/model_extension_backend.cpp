@@ -411,12 +411,50 @@ std::vector<ExtensionBackendKey> register_extension_backends(
     inserted.reserve(registrations.size());
     try {
         for (auto& registration : registrations) {
-            const flm::backend::BackendTraits traits{
+            flm::backend::BackendTraits traits{
                 false,
                 (registration.traits.flags &
                  FLM_BACKEND_TRAIT_SUPPORTS_PREEMPTION) != 0,
                 registration.traits.max_context_length,
+                (registration.traits.flags &
+                 FLM_BACKEND_TRAIT_REQUIRES_NPU_DEVICE) != 0,
             };
+            traits.capabilities.xclbin_slots_required = 0;
+            traits.capabilities.max_context_length = registration.traits.max_context_length;
+            traits.capabilities.device_domain = traits.needs_npu_device
+                ? flm::backend::default_npu_domain()
+                : (registration.backend == flm::backend::kOgaHipepBackendId
+                       ? flm::backend::DeviceDomain::kGpuHipEp
+                       : flm::backend::DeviceDomain::kUnknown);
+            if (registration.traits.struct_size >= FLM_BACKEND_TRAITS_V1_CAPABILITIES_SIZE) {
+                switch (registration.traits.device_domain) {
+                    case FLM_BACKEND_DEVICE_DOMAIN_CPU:
+                        traits.capabilities.device_domain = flm::backend::DeviceDomain::kCpu;
+                        break;
+                    case FLM_BACKEND_DEVICE_DOMAIN_NPU_XRT:
+                        traits.capabilities.device_domain = flm::backend::DeviceDomain::kNpuXrt;
+                        break;
+                    case FLM_BACKEND_DEVICE_DOMAIN_NPU_HRX:
+                        traits.capabilities.device_domain = flm::backend::DeviceDomain::kNpuHrx;
+                        break;
+                    case FLM_BACKEND_DEVICE_DOMAIN_GPU_HIPEP:
+                        traits.capabilities.device_domain = flm::backend::DeviceDomain::kGpuHipEp;
+                        break;
+                    case FLM_BACKEND_DEVICE_DOMAIN_GPU_GENERIC:
+                        traits.capabilities.device_domain = flm::backend::DeviceDomain::kGpuGeneric;
+                        break;
+                    default:
+                        break;
+                }
+                traits.capabilities.max_output_tokens = registration.traits.max_output_tokens;
+                if ((registration.traits.capability_flags & FLM_BACKEND_CAP_DISK_SPILLABLE) != 0) {
+                    traits.capabilities.cache_slot_mode = flm::backend::CacheSlotMode::kPrefixSlotSnapshots;
+                    traits.capabilities.cache_persistence = flm::backend::CachePersistence::kDiskSpillable;
+                }
+                if ((registration.traits.capability_flags & FLM_BACKEND_CAP_RELAX_CAPACITY) != 0) {
+                    traits.capabilities.strict_capacity_enforcement = false;
+                }
+            }
             const auto behavior_flags = registration.traits.flags;
             const auto max_decode_length =
                 registration.traits.max_decode_length;

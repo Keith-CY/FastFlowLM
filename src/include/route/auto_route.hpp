@@ -130,19 +130,12 @@ inline long long offered_output_tokens(const ContextCapacityInput& in) {
     return (cap - effective_used) + (in.first_token_from_prefill ? 1 : 0);
 }
 
-/// \brief Whether a backend enforces prompt + requested output <= decode cap with HTTP 400
-///        (true for backends with a non-zero max_decode_length such as "oga-hipep" and "core";
-///         false for native NPU "flm", which caps decode at MAX_L with finish_reason="length").
-inline bool backend_enforces_output_budget(std::string_view backend) {
-    return backend == "oga-hipep" || backend == "core";
-}
-
 struct CandidateContextFit {
     ContextCheckSource source = ContextCheckSource::Estimated;
     std::optional<long long> prompt_tokens;
     std::optional<long long> max_output_tokens;
     std::string rejection_deficit;  ///< non-empty for candidate-specific non-context rejections (e.g. "prompt_incompatible")
-    std::optional<bool> enforces_output_budget = std::nullopt;  ///< overrides backend_enforces_output_budget(candidate.backend) when known from loaded engine
+    std::optional<bool> enforces_output_budget = std::nullopt;  ///< defaults to true (strict parity across all backends)
 };
 
 enum class Difficulty { Easy, Medium, Hard };
@@ -179,9 +172,13 @@ struct Candidate {
     bool thinking = false;
     bool single_turn = false;        ///< catalog label includes "single-turn"
     long long context_length = 0;
+    long long max_output_tokens = 0; ///< 0 = bounded by context_length - prompt
     bool installed = false;          ///< locally Ready on disk
     bool warm = false;               ///< resident on its device with matching backend/provider
     bool is_default = false;         ///< most recently used resident (last_chat)
+    std::string residency_block_reason;   ///< non-empty when loading would displace a protected resident (e.g. "hot_context")
+    std::uint64_t residency_retry_after_s = 0;
+    std::string residency_block_detail;   ///< human-readable explanation naming the protected resident
     std::optional<CandidateContextFit> context_fit;
 };
 

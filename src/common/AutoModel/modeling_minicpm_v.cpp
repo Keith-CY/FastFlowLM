@@ -108,7 +108,7 @@ bool MiniCPM_V::render_prompt(chat_meta_info_t& meta_info, lm_uniform_input_t& i
         layouts.push_back(this->preprocess_image(chw, image_payload, oga ? &oga_vision : nullptr, max_slice_nums));
         image_reader_.recycle(chw);
         picture_tokens += (size_t)layouts.back().tokens;
-        if (const size_t cap = this->decode_cap(); oga && picture_tokens >= cap) {
+        if (const size_t cap = this->decode_cap(); cap > 0 && picture_tokens >= cap) {
             throw ModelRequestError(400, false,
                 "Request exceeds the " + std::to_string(cap) + "-token limit of backend '" + this->backend_id() +
                 "': the first " + std::to_string(layouts.size()) + " image(s) alone have " +

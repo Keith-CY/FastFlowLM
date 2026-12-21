@@ -9,8 +9,10 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <optional>
 #include <mutex>
+#include "model_residency.hpp"
 
 #include "AutoModel/all_models.hpp"
 #ifndef FLM_NO_AUDIO
@@ -204,7 +206,8 @@ private:
         std::string backend_id;
         long long max_length = 0;
         long long decode_cap = 0;
-        bool enforces_output_budget = false;
+        bool enforces_output_budget = true;
+        bool has_backend_decode_cap = false;
     };
     struct ChatModel {
         flm::frontend::FrontendPtr engine;
@@ -217,6 +220,10 @@ private:
         bool active_tool_reasoning = false;
         bool calibrated = false;
         std::string residency_group;
+        std::atomic<std::size_t> hot_context_tokens{0};
+        std::atomic<bool> can_spill{false};
+        std::chrono::steady_clock::time_point loaded_at{};
+        std::chrono::steady_clock::time_point last_used{};
         /// \brief --kv-spill-dir: what the model's spill file is for (tag, backend, context length, FLM version); empty = no spill
         std::string spill_identity;
         PromptCache prompt_cache;
@@ -232,6 +239,13 @@ private:
                              bool promote_default = true);
     std::string current_chat_tag() const;
     void evict_chat(std::size_t index);
+    void refresh_residency_stats(ChatModel& chat, bool touch_activity = true);
+    flm::residency::EvictionDecision check_slot_eviction(const ChatModel& chat,
+                                                         std::chrono::steady_clock::time_point now) const;
+    static std::string format_eviction_refusal(const ChatModel& resident,
+                                               const std::string& requested_tag,
+                                               const flm::residency::EvictionDecision& decision,
+                                               const flm::residency::EvictionPolicy& policy);
     std::optional<json> generation_model_error(const std::string& model_tag);
     std::optional<json> chat_model_error(const std::string& model_tag);
     nlohmann::json build_auto_model_inventory_row();
@@ -349,6 +363,7 @@ private:
     int prefix_min_boundary = -1;
     /// \brief --kv-spill-dir / --kv-spill-max-gb: where an unloaded model's prompt snapshots wait for its reload
     flm::kv_spill::SpillDir kv_spill_;
+    flm::residency::EvictionPolicy eviction_policy_{};
     std::string last_question;
     bool preemption;
     /// \brief the --backend value, empty when the flag was not given

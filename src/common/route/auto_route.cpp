@@ -184,6 +184,11 @@ bool better_capability(const Candidate& a, const Candidate& b,
     const bool b_idle = is_candidate_idle(b, dev);
     const bool a_warm = is_candidate_warm(a, dev);
     const bool b_warm = is_candidate_warm(b, dev);
+    const bool a_warm_idle = a_warm && a_idle;
+    const bool b_warm_idle = b_warm && b_idle;
+    // Warm-First within equal tier & window: warm-idle beats warm-busy and cold.
+    // Unprotected warm-busy vs cold-idle still respects busy bypass when !preserve_warm.
+    if (a_warm_idle != b_warm_idle) return a_warm_idle;
     if (preserve_warm) {
         if (a_warm != b_warm) return a_warm;
         if (a_idle != b_idle) return a_idle;
@@ -631,7 +636,10 @@ bool filter_candidates(const RequestSignals& signals, const std::vector<Candidat
     bool missing_tools = false;
     bool missing_multi_turn = false;
     bool missing_context = false;
+    bool missing_output_limit = false;
     bool missing_prompt_incompatible = false;
+    bool blocked_by_residency = false;
+    std::string first_residency_detail;
     bool any_exact_context_miss = false;
     bool any_estimated_context_miss = false;
     bool any_estimated_output_miss = false;
@@ -669,8 +677,13 @@ bool filter_candidates(const RequestSignals& signals, const std::vector<Candidat
         const bool strict_output_budget =
             (c.context_fit.has_value() && c.context_fit->enforces_output_budget.has_value())
                 ? *c.context_fit->enforces_output_budget
-                : backend_enforces_output_budget(c.backend);
+                : true;
         const long long required_output = strict_output_budget ? exact_req_out : 1;
+
+        if (req_out > 0 && c.max_output_tokens > 0 && req_out > c.max_output_tokens) {
+            deficits.push_back("max_output_tokens");
+            missing_output_limit = true;
+        }
 
         ContextCheckSource ctx_source = ContextCheckSource::Estimated;
         std::optional<long long> eval_prompt_tokens;
@@ -716,6 +729,14 @@ bool filter_candidates(const RequestSignals& signals, const std::vector<Candidat
             missing_context = true;
         }
 
+        const bool residency_blocked = !c.warm && !c.residency_block_reason.empty();
+        if (residency_blocked) {
+            blocked_by_residency = true;
+            if (first_residency_detail.empty() && !c.residency_block_detail.empty()) {
+                first_residency_detail = c.residency_block_detail;
+            }
+        }
+
         CandidateEvaluation ev;
         ev.tag = c.tag;
         ev.device = c.device;
@@ -723,16 +744,18 @@ bool filter_candidates(const RequestSignals& signals, const std::vector<Candidat
         ev.parameter_size = c.parameter_size_raw;
         ev.context_length = c.context_length;
         ev.warm = c.warm;
-        ev.eligible = deficits.empty();
+        ev.eligible = deficits.empty() && !residency_blocked;
         ev.context_source = ctx_source;
         ev.prompt_tokens = eval_prompt_tokens;
         ev.max_output_tokens = eval_max_output_tokens;
         if (!deficits.empty()) {
             ev.rejected_reason = "missing:" + join_strings(deficits, ",");
+        } else if (residency_blocked) {
+            ev.rejected_reason = "residency:" + c.residency_block_reason;
         }
         evaluations.push_back(std::move(ev));
 
-        if (deficits.empty()) {
+        if (deficits.empty() && !residency_blocked) {
             eligible.push_back(c);
         }
     }
@@ -751,6 +774,9 @@ bool filter_candidates(const RequestSignals& signals, const std::vector<Candidat
     if (signals.has_tools && missing_tools) reqs.push_back("tools");
     if (missing_multi_turn) reqs.push_back("multi-turn chat (assistant history or continue_final_message)");
     if (missing_prompt_incompatible) reqs.push_back("compatible prompt tokens");
+    if (missing_output_limit) {
+        reqs.push_back("max_output_tokens >= " + std::to_string(req_out));
+    }
     if (missing_context) {
         if (any_exact_context_miss && !any_estimated_context_miss) {
             reqs.push_back("context capacity for rendered prompt and requested output");
@@ -763,6 +789,10 @@ bool filter_candidates(const RequestSignals& signals, const std::vector<Candidat
     }
     if (!reqs.empty()) {
         os << " (required on a single model: " << join_strings(reqs, ", ") << ")";
+    } else if (blocked_by_residency) {
+        os << " (eviction blocked by hot-context protection";
+        if (!first_residency_detail.empty()) os << ": " << first_residency_detail;
+        os << ")";
     } else if (considered_tags.empty()) {
         os << " (no locally installed chat models match the active allowlist/backend)";
     }
