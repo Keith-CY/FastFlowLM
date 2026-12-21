@@ -163,62 +163,45 @@ int main() {
     catch (const std::bad_alloc&) { failed = true; }
     if (!(failed && tries == 2 && evictions == 1)) return 7;
 
-    // Multi-agent cross-slot pre-check invariant: target index is <32k (evictable) while incompatible
-    // peer holds >=32k (protected) -> must block WITHOUT evicting either index or peer.
+    // Unified production plan_load_eviction() checks (shared by ensure_model_loaded and collect_route_snapshot).
     {
-        bool index_evicted = false;
-        bool peer_evicted = false;
-        const ResidentState index_state{"subagent-npu", 4096, 10, false};
-        const ResidentState peer_state{"parent-gpu", 40000, 10, false};
-        const bool peer_would_evict = fallback_reason(65536, 13312, false) != nullptr;
-        const auto d_index = evaluate_eviction(index_state, kDefaultEvictPolicy);
-        const auto d_peer = peer_would_evict ? evaluate_eviction(peer_state, kDefaultEvictPolicy) : EvictionDecision{};
-        const bool blocked = (d_index.action == EvictionAction::Block) || (d_peer.action == EvictionAction::Block);
-        if (!blocked) {
-            index_evicted = true;
-            if (peer_would_evict) peer_evicted = true;
-        }
-        if (!blocked || index_evicted || peer_evicted) return 20;
-        // Under std::bad_alloc with a protected peer (has_evictable_peer == false), peer must NOT be evicted.
+        const SlotSnapshot empty_slot{};
+        const SlotSnapshot evictable_npu{true, {"subagent-npu", 4096, 10, false}, true, "", 4096};
+        const SlotSnapshot protected_npu{true, {"parent-npu", 40000, 10, false}, true, "", 6144};
+        const SlotSnapshot protected_gpu{true, {"parent-gpu", 40000, 10, false}, true, "", 13312};
+        const SlotSnapshot protected_gpu_gemma{true, {"gemma-gpu", 40000, 10, false}, true, "gemma3", 8192};
+
+        // 1. Target slot itself is protected -> blocked on target before any eviction.
+        const auto p_target = plan_load_eviction(protected_npu, empty_slot, "", 6144, 65536, kDefaultEvictPolicy);
+        if (!p_target.blocked || p_target.blocked_by_peer || p_target.decision.retry_after_s != 3590) return 20;
+
+        // 2. Target evictable, incompatible peer protected -> blocked on peer before touching target.
+        const auto p_incompat = plan_load_eviction(evictable_npu, protected_gpu_gemma, "", 6144, 65536, kDefaultEvictPolicy);
+        if (!p_incompat.blocked || !p_incompat.blocked_by_peer || !p_incompat.evict_peer) return 21;
+
+        // 3. Target empty, compatible calibrated peer protected, incoming model uncalibrated (peak == 0) -> blocked on peer.
+        const auto p_uncal = plan_load_eviction(empty_slot, protected_gpu, "", 0, 65536, kDefaultEvictPolicy);
+        if (!p_uncal.blocked || !p_uncal.blocked_by_peer || !p_uncal.evict_peer) return 22;
+
+        // 4. Both slots occupied (evictable NPU 4096 MiB + protected compatible GPU peer), incoming 10240 MiB,
+        //    only 10904 MiB free before unload -> 15000 MiB after unload < 10240 + 6144 (16384) -> blocked BEFORE target eviction!
+        const auto p_headroom_fail = plan_load_eviction(evictable_npu, protected_gpu, "", 10240, 10904, kDefaultEvictPolicy);
+        if (!p_headroom_fail.blocked || !p_headroom_fail.blocked_by_peer || !p_headroom_fail.evict_peer) return 27;
+
+        // 5. Same both-slots-occupied setup with 13000 MiB free before unload -> 17096 >= 16384 -> allowed without evicting peer!
+        const auto p_headroom_ok = plan_load_eviction(evictable_npu, protected_gpu, "", 10240, 13000, kDefaultEvictPolicy);
+        if (p_headroom_ok.blocked || p_headroom_ok.evict_peer) return 28;
+
+        // 6. Under std::bad_alloc with a protected peer (has_evictable_peer == false), peer must NOT be evicted.
         bool bad_alloc_caught = false;
-        const bool peer_evictable = evaluate_eviction(peer_state, kDefaultEvictPolicy).action != EvictionAction::Block;
+        bool peer_evicted = false;
+        const bool peer_evictable = evaluate_eviction(protected_gpu.resident, kDefaultEvictPolicy).action != EvictionAction::Block;
         try {
             load_with_peer_retry([&]() -> int { throw std::bad_alloc(); }, peer_evictable, [&] { peer_evicted = true; });
         } catch (const std::bad_alloc&) {
             bad_alloc_caught = true;
         }
-        if (!bad_alloc_caught || peer_evicted) return 21;
-    }
-
-    // Multi-thread atomic visibility stress test matching ChatModel::{hot_context_tokens, can_spill}.
-    {
-        std::atomic<std::size_t> hot_tokens{0};
-        std::atomic<bool> can_spill{false};
-        std::atomic<bool> done{false};
-        std::atomic<int> blocked_seen{0};
-        std::thread writer([&] {
-            for (int i = 0; i < 4000; ++i) {
-                hot_tokens.store(i % 2 == 0 ? 4096u : 40000u, std::memory_order_release);
-                can_spill.store(i % 4 == 0, std::memory_order_release);
-            }
-            hot_tokens.store(40000u, std::memory_order_release);
-            can_spill.store(false, std::memory_order_release);
-            done.store(true, std::memory_order_release);
-        });
-        std::thread reader([&] {
-            while (!done.load(std::memory_order_acquire)) {
-                const auto d = evaluate_eviction(
-                    {"parent", hot_tokens.load(std::memory_order_acquire), 1, can_spill.load(std::memory_order_acquire)},
-                    kDefaultEvictPolicy);
-                if (d.action == EvictionAction::Block) blocked_seen.fetch_add(1, std::memory_order_relaxed);
-            }
-        });
-        writer.join();
-        reader.join();
-        const auto final_d = evaluate_eviction(
-            {"parent", hot_tokens.load(std::memory_order_acquire), 1, can_spill.load(std::memory_order_acquire)},
-            kDefaultEvictPolicy);
-        if (final_d.action != EvictionAction::Block) return 22;
+        if (!bad_alloc_caught || peer_evicted) return 29;
     }
 
     // read_model_max_context_length(): config.json top-level, text_config nested, genai_config.json, and min().

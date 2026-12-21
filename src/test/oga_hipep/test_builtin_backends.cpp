@@ -154,11 +154,7 @@ int main() {
     RunTest(TestTheFactoryOfAnEnginePendingItsSwapNamesNoSymbolOfIt,
             "the factory of an engine pending its swap names no symbol of it");
     RunTest([] {
-        using flm::backend::BatchMode;
-        using flm::backend::CachePersistence;
-        using flm::backend::CacheSlotMode;
         using flm::backend::DeviceDomain;
-        using flm::backend::ExecutionConcurrency;
 
         const BackendRegistry& registry = BackendRegistry::instance();
         for (const auto& [family, backends] : registry.provider_inventory()) {
@@ -166,25 +162,17 @@ int main() {
                 for (const std::string& provider : providers) {
                     const BackendTraits t = registry.traits(family, id, provider);
                     TEST_REQUIRE(t.capabilities.device_domain != DeviceDomain::kUnknown);
-                    TEST_REQUIRE(t.capabilities.concurrency == ExecutionConcurrency::kSerialPerDevice);
-                    TEST_REQUIRE(t.capabilities.strict_capacity_enforcement);
                     if (id == kOgaHipepBackendId) {
                         TEST_REQUIRE(t.capabilities.device_domain == DeviceDomain::kGpuHipEp);
-                        TEST_REQUIRE(t.capabilities.cache_slot_mode == CacheSlotMode::kMultiGeneratorSlots);
-                        TEST_REQUIRE(t.capabilities.cache_persistence == CachePersistence::kNone);
-                        TEST_REQUIRE(t.capabilities.xclbin_slots_required == 0);
+                    } else if (id == kFlmBackendId || id == flm::backend::kCoreBackendId) {
+                        TEST_REQUIRE(t.capabilities.device_domain == DeviceDomain::kNpu);
                     }
                 }
             }
         }
         TEST_REQUIRE(registry.traits("qwen3.8-mtp", kFlmBackendId).max_context_length == 16377);
         TEST_REQUIRE(registry.traits("qwen3.8-dflash2", kFlmBackendId).max_context_length == 16377);
-        TEST_REQUIRE(registry.traits("minicpm-v-4.7-q80", kFlmBackendId).capabilities.batch_mode == BatchMode::kContinuousBatch);
-        TEST_REQUIRE(registry.traits("minicpm-v-4.7", kOgaHipepBackendId).capabilities.batch_mode == BatchMode::kStaticRequestBatch);
-        TEST_REQUIRE(registry.traits("minicpm-v-4.7", kOgaHipepBackendId).capabilities.max_batch_slots == 32);
-        TEST_REQUIRE(registry.traits("qwen3.5", kFlmBackendId).capabilities.cache_persistence == CachePersistence::kDiskSpillable);
-        TEST_REQUIRE(registry.traits("bonsai", kFlmBackendId).capabilities.cache_persistence == CachePersistence::kNone);
-        TEST_REQUIRE(registry.traits("hunyuan", kFlmBackendId).capabilities.cache_persistence == CachePersistence::kNone);
+        TEST_REQUIRE(registry.traits("qwen3.8-mtp", kFlmBackendId).capabilities.max_context_length == 16377);
     }, "all builtin backends declare structured BackendCapabilities");
     std::cout << "All builtin backend tests passed\n";
     return 0;

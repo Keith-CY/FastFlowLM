@@ -1058,11 +1058,15 @@ int main() {
         CHECK(cache.max_cached_tokens() == 3500);
         cache.clear_live();
         CHECK(cache.max_cached_tokens() == 3500);
-        // Larger live context exceeds saved slots.
+        // Larger live context exceeds saved slots: live-only hot tokens must NOT count as spillable!
         cache.set_live(seq(1, 5000));
         CHECK(cache.max_cached_tokens() == 5000);
+        CHECK(cache.max_spillable_tokens(100ULL * 1024 * 1024) == 3500);
+        // Budget too small to keep the 3500-token snapshot -> 0 spillable tokens.
+        CHECK(cache.max_spillable_tokens(100) == 0);
         cache.forget_all();
         CHECK(cache.max_cached_tokens() == 0);
+        CHECK(cache.max_spillable_tokens(100ULL * 1024 * 1024) == 0);
     }
     test_min_boundary_and_hint();
     test_budget();

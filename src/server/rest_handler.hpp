@@ -206,7 +206,6 @@ private:
         std::string backend_id;
         long long max_length = 0;
         long long decode_cap = 0;
-        bool enforces_output_budget = true;
         bool has_backend_decode_cap = false;
     };
     struct ChatModel {
@@ -220,10 +219,11 @@ private:
         bool active_tool_reasoning = false;
         bool calibrated = false;
         std::string residency_group;
+        std::uint64_t peak_mib = 0;
+        std::string device_class;
         std::atomic<std::size_t> hot_context_tokens{0};
         std::atomic<bool> can_spill{false};
-        std::chrono::steady_clock::time_point loaded_at{};
-        std::chrono::steady_clock::time_point last_used{};
+        std::atomic<std::int64_t> last_used_ns{0};
         /// \brief --kv-spill-dir: what the model's spill file is for (tag, backend, context length, FLM version); empty = no spill
         std::string spill_identity;
         PromptCache prompt_cache;
@@ -239,11 +239,29 @@ private:
                              bool promote_default = true);
     std::string current_chat_tag() const;
     void evict_chat(std::size_t index);
-    void refresh_residency_stats(ChatModel& chat, bool touch_activity = true);
+    struct ResidencyStatsGuard {
+        RestHandler* self = nullptr;
+        ChatModel* chat = nullptr;
+        bool touched = false;
+        bool skip_engine_read = false;
+        std::size_t batched_tokens = 0;
+        ~ResidencyStatsGuard() {
+            if (self && chat) self->refresh_residency_stats(*chat, touched, skip_engine_read, batched_tokens);
+        }
+    };
+    void refresh_residency_stats(ChatModel& chat, bool touch_activity = true,
+                                 bool skip_engine_read = false, std::size_t batched_tokens = 0);
+    flm::residency::SlotSnapshot make_slot_snapshot(const ChatModel* chat,
+                                                    std::chrono::steady_clock::time_point now) const;
+    std::uint64_t calibrated_peak_mib(const json& info, const std::string& family,
+                                      const flm::backend::BackendSelection& sel,
+                                      std::string_view device_class,
+                                      long long effective_ctx) const;
     flm::residency::EvictionDecision check_slot_eviction(const ChatModel& chat,
                                                          std::chrono::steady_clock::time_point now) const;
-    static std::string format_eviction_refusal(const ChatModel& resident,
-                                               const std::string& requested_tag,
+    static std::string format_eviction_refusal(std::string_view resident_tag,
+                                               std::size_t resident_tokens,
+                                               std::string_view requested_tag,
                                                const flm::residency::EvictionDecision& decision,
                                                const flm::residency::EvictionPolicy& policy);
     std::optional<json> generation_model_error(const std::string& model_tag);
@@ -253,7 +271,8 @@ private:
     void collect_route_snapshot(const std::string& request_backend,
                                 std::vector<flm::route::Candidate>& candidates,
                                 flm::route::DeviceState& device_state,
-                                std::vector<std::shared_ptr<DiagnosticFrontend>>* diagnostics_out = nullptr);
+                                std::vector<std::shared_ptr<DiagnosticFrontend>>* diagnostics_out = nullptr,
+                                std::size_t* installed_chat_count_out = nullptr);
     flm::route::CandidateContextFit evaluate_candidate_context_fit(
         const std::shared_ptr<DiagnosticFrontend>& diag,
         const json& request,

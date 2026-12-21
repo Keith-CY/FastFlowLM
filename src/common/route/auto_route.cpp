@@ -184,11 +184,7 @@ bool better_capability(const Candidate& a, const Candidate& b,
     const bool b_idle = is_candidate_idle(b, dev);
     const bool a_warm = is_candidate_warm(a, dev);
     const bool b_warm = is_candidate_warm(b, dev);
-    const bool a_warm_idle = a_warm && a_idle;
-    const bool b_warm_idle = b_warm && b_idle;
-    // Warm-First within equal tier & window: warm-idle beats warm-busy and cold.
-    // Unprotected warm-busy vs cold-idle still respects busy bypass when !preserve_warm.
-    if (a_warm_idle != b_warm_idle) return a_warm_idle;
+
     if (preserve_warm) {
         if (a_warm != b_warm) return a_warm;
         if (a_idle != b_idle) return a_idle;
@@ -674,11 +670,7 @@ bool filter_candidates(const RequestSignals& signals, const std::vector<Candidat
             missing_multi_turn = true;
         }
 
-        const bool strict_output_budget =
-            (c.context_fit.has_value() && c.context_fit->enforces_output_budget.has_value())
-                ? *c.context_fit->enforces_output_budget
-                : true;
-        const long long required_output = strict_output_budget ? exact_req_out : 1;
+        const long long required_output = exact_req_out;
 
         if (req_out > 0 && c.max_output_tokens > 0 && req_out > c.max_output_tokens) {
             deficits.push_back("max_output_tokens");
@@ -715,13 +707,9 @@ bool filter_candidates(const RequestSignals& signals, const std::vector<Candidat
                 (c.context_fit.has_value() && c.context_fit->prompt_tokens.has_value())
                     ? *c.context_fit->prompt_tokens
                     : signals.estimated_prompt_tokens;
-            if (strict_output_budget) {
-                const long long est_cap = c.context_length > 1 ? (c.context_length - 1) : c.context_length;
-                ctx_ok = est_prompt < est_cap && (req_out <= 0 || req_out <= (est_cap - est_prompt));
-                if (!ctx_ok && est_prompt < est_cap && req_out > 0) any_estimated_output_miss = true;
-            } else {
-                ctx_ok = est_prompt <= c.context_length;
-            }
+            const long long est_cap = c.context_length > 1 ? (c.context_length - 1) : c.context_length;
+            ctx_ok = est_prompt < est_cap && (req_out <= 0 || req_out <= (est_cap - est_prompt));
+            if (!ctx_ok && est_prompt < est_cap && req_out > 0) any_estimated_output_miss = true;
             if (!ctx_ok) any_estimated_context_miss = true;
         }
         if (!ctx_ok) {

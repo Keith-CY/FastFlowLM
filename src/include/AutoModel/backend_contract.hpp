@@ -79,47 +79,14 @@ struct BackendFeatures {
 enum class DeviceDomain : std::uint8_t {
     kUnknown = 0,
     kCpu,
-    kNpuXrt,
-    kNpuHrx,
+    kNpu,
     kGpuHipEp,
     kGpuGeneric,
 };
 
-enum class ExecutionConcurrency : std::uint8_t {
-    kSerialPerDevice = 0,
-    kConcurrentPerDevice,
-    kExclusiveGlobal,
-};
-
-enum class BatchMode : std::uint8_t {
-    kNone = 0,
-    kStaticRequestBatch,
-    kContinuousBatch,
-};
-
-enum class CacheSlotMode : std::uint8_t {
-    kSingleContext = 0,
-    kPrefixSlotSnapshots,
-    kMultiGeneratorSlots,
-};
-
-enum class CachePersistence : std::uint8_t {
-    kNone = 0,
-    kDiskSpillable,
-};
-
-constexpr DeviceDomain default_npu_domain() noexcept {
-#if defined(FLM_USE_HRX)
-    return DeviceDomain::kNpuHrx;
-#else
-    return DeviceDomain::kNpuXrt;
-#endif
-}
-
 constexpr std::string_view device_class_for(DeviceDomain domain) noexcept {
     switch (domain) {
-        case DeviceDomain::kNpuXrt:
-        case DeviceDomain::kNpuHrx:
+        case DeviceDomain::kNpu:
             return "npu";
         case DeviceDomain::kGpuHipEp:
         case DeviceDomain::kGpuGeneric:
@@ -133,16 +100,9 @@ constexpr std::string_view device_class_for(DeviceDomain domain) noexcept {
 }
 
 struct BackendCapabilities {
-    DeviceDomain device_domain = default_npu_domain();
-    std::uint32_t xclbin_slots_required = 1;
-    ExecutionConcurrency concurrency = ExecutionConcurrency::kSerialPerDevice;
-    BatchMode batch_mode = BatchMode::kNone;
-    std::uint32_t max_batch_slots = 1;
-    CacheSlotMode cache_slot_mode = CacheSlotMode::kSingleContext;
-    CachePersistence cache_persistence = CachePersistence::kNone;
+    DeviceDomain device_domain = DeviceDomain::kNpu;
     std::uint32_t max_context_length = 0;  // 0 = defer to model config (max_position_embeddings / genai_config)
     std::uint32_t max_output_tokens = 0;   // 0 = bounded by effective context - prompt
-    bool strict_capacity_enforcement = true;
 };
 
 struct BackendTraits {
@@ -152,7 +112,7 @@ struct BackendTraits {
     bool needs_npu_device = true;
     /// \brief what this backend runs for this family beyond one conversation at a time
     BackendFeatures features;
-    /// \brief structured execution, cache, and capacity contract (appended to preserve aggregate compat)
+    /// \brief structured device and capacity contract (appended to preserve aggregate compat)
     BackendCapabilities capabilities{};
 };
 
@@ -169,21 +129,11 @@ constexpr std::uint32_t effective_context_limit(const BackendTraits& traits,
     return limit;
 }
 
-inline BackendTraits make_flm_traits(bool disk_spillable = false,
-                                     std::uint32_t max_context_length = 0,
-                                     BatchMode batch_mode = BatchMode::kNone) {
+inline BackendTraits make_flm_traits(std::uint32_t max_context_length = 0) {
     BackendTraits traits;
     traits.max_context_length = max_context_length;
-    traits.capabilities.device_domain = default_npu_domain();
-    traits.capabilities.xclbin_slots_required = 1;
-    traits.capabilities.concurrency = ExecutionConcurrency::kSerialPerDevice;
-    traits.capabilities.batch_mode = batch_mode;
-    traits.capabilities.cache_slot_mode =
-        disk_spillable ? CacheSlotMode::kPrefixSlotSnapshots : CacheSlotMode::kSingleContext;
-    traits.capabilities.cache_persistence =
-        disk_spillable ? CachePersistence::kDiskSpillable : CachePersistence::kNone;
+    traits.capabilities.device_domain = DeviceDomain::kNpu;
     traits.capabilities.max_context_length = max_context_length;
-    traits.capabilities.strict_capacity_enforcement = true;
     return traits;
 }
 
@@ -193,15 +143,8 @@ inline BackendTraits make_core_traits(std::uint32_t max_context_length) {
     traits.supports_preemption = false;
     traits.max_context_length = max_context_length;
     traits.needs_npu_device = true;
-    traits.capabilities.device_domain = default_npu_domain();
-    traits.capabilities.xclbin_slots_required = 0;
-    traits.capabilities.concurrency = ExecutionConcurrency::kSerialPerDevice;
-    traits.capabilities.batch_mode = BatchMode::kNone;
-    traits.capabilities.max_batch_slots = 1;
-    traits.capabilities.cache_slot_mode = CacheSlotMode::kSingleContext;
-    traits.capabilities.cache_persistence = CachePersistence::kNone;
+    traits.capabilities.device_domain = DeviceDomain::kNpu;
     traits.capabilities.max_context_length = max_context_length;
-    traits.capabilities.strict_capacity_enforcement = true;
     return traits;
 }
 
@@ -223,6 +166,12 @@ constexpr std::string_view device_for_backend(std::string_view backend) {
     if (backend == kOgaHipepBackendId) return "gpu";
     if (backend == kFlmBackendId || backend == kCoreBackendId) return "npu";
     return {};
+}
+
+constexpr std::string_view device_class_for_backend(const BackendTraits& traits,
+                                                    std::string_view backend) noexcept {
+    const auto dc = device_class_for(traits.capabilities.device_domain);
+    return dc.empty() ? device_for_backend(backend) : dc;
 }
 
 using BackendProviderInventory =

@@ -135,7 +135,6 @@ struct CandidateContextFit {
     std::optional<long long> prompt_tokens;
     std::optional<long long> max_output_tokens;
     std::string rejection_deficit;  ///< non-empty for candidate-specific non-context rejections (e.g. "prompt_incompatible")
-    std::optional<bool> enforces_output_budget = std::nullopt;  ///< defaults to true (strict parity across all backends)
 };
 
 enum class Difficulty { Easy, Medium, Hard };
@@ -176,9 +175,8 @@ struct Candidate {
     bool installed = false;          ///< locally Ready on disk
     bool warm = false;               ///< resident on its device with matching backend/provider
     bool is_default = false;         ///< most recently used resident (last_chat)
-    std::string residency_block_reason;   ///< non-empty when loading would displace a protected resident (e.g. "hot_context")
-    std::uint64_t residency_retry_after_s = 0;
-    std::string residency_block_detail;   ///< human-readable explanation naming the protected resident
+    std::string residency_block_reason;   ///< non-empty when loading is disallowed (e.g. "hot_context", "context_limit")
+    std::string residency_block_detail;   ///< human-readable explanation of the residency/load refusal
     std::optional<CandidateContextFit> context_fit;
 };
 

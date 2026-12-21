@@ -216,6 +216,8 @@ public:
 
     /// \brief whether spill() can write this engine's slots: its library has state_save / state_load (flm_state_api version 2)
     bool can_spill() const;
+    /// \brief longest saved snapshot token count that spill() would actually keep within max_bytes (0 if none)
+    size_t max_spillable_tokens(size_t max_bytes) const;
     /// \brief result of spill() / restore()
     struct spill_t {
         int slots = 0;      ///< slots written / read back

@@ -173,12 +173,6 @@ class LM_Config{
                     this->_json_config["vocab_size"] = text_vocab;
                 }
             }
-            if (cfg_get<u32>(this->_json_config, "max_position_embeddings", 0) == 0){
-                const u32 text_mpe = cfg_get<u32>(cfg_sub(this->_json_config, "text_config"), "max_position_embeddings", 0);
-                if (text_mpe != 0){
-                    this->_json_config["max_position_embeddings"] = text_mpe;
-                }
-            }
         }
 
         /// \brief shared pretty printer, reads everything from the normalized json

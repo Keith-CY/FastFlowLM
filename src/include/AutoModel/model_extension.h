@@ -134,15 +134,9 @@ enum {
 enum {
     FLM_BACKEND_DEVICE_DOMAIN_AUTO = 0,
     FLM_BACKEND_DEVICE_DOMAIN_CPU = 1,
-    FLM_BACKEND_DEVICE_DOMAIN_NPU_XRT = 2,
-    FLM_BACKEND_DEVICE_DOMAIN_NPU_HRX = 3,
-    FLM_BACKEND_DEVICE_DOMAIN_GPU_HIPEP = 4,
-    FLM_BACKEND_DEVICE_DOMAIN_GPU_GENERIC = 5,
-};
-
-enum {
-    FLM_BACKEND_CAP_DISK_SPILLABLE = 1u << 0,
-    FLM_BACKEND_CAP_RELAX_CAPACITY = 1u << 1,
+    FLM_BACKEND_DEVICE_DOMAIN_NPU = 2,
+    FLM_BACKEND_DEVICE_DOMAIN_GPU_HIPEP = 3,
+    FLM_BACKEND_DEVICE_DOMAIN_GPU_GENERIC = 4,
 };
 
 typedef struct flm_backend_traits_v1 {
@@ -158,7 +152,6 @@ typedef struct flm_backend_traits_v1 {
     /// Optional capability tail (present when struct_size >= FLM_BACKEND_TRAITS_V1_CAPABILITIES_SIZE).
     uint32_t device_domain;
     uint32_t max_output_tokens;
-    uint32_t capability_flags;
 } flm_backend_traits_v1;
 
 #define FLM_BACKEND_TRAITS_V1_MIN_SIZE \
@@ -166,8 +159,8 @@ typedef struct flm_backend_traits_v1 {
      sizeof(((flm_backend_traits_v1*)0)->forced_eos_ids_size))
 
 #define FLM_BACKEND_TRAITS_V1_CAPABILITIES_SIZE \
-    (offsetof(flm_backend_traits_v1, capability_flags) + \
-     sizeof(((flm_backend_traits_v1*)0)->capability_flags))
+    (offsetof(flm_backend_traits_v1, max_output_tokens) + \
+     sizeof(((flm_backend_traits_v1*)0)->max_output_tokens))
 
 /// \brief Operations implemented by one opaque causal-language-model engine.
 /// \note Providers must catch all exceptions before returning through this ABI.

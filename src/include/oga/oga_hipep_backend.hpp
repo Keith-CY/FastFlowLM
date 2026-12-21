@@ -27,15 +27,6 @@ inline flm::backend::BackendTraits hipep_traits(flm::backend::BackendFeatures fe
     traits.needs_npu_device = false;
     traits.features = features;
     traits.capabilities.device_domain = flm::backend::DeviceDomain::kGpuHipEp;
-    traits.capabilities.xclbin_slots_required = 0;
-    traits.capabilities.concurrency = flm::backend::ExecutionConcurrency::kSerialPerDevice;
-    traits.capabilities.cache_slot_mode = flm::backend::CacheSlotMode::kMultiGeneratorSlots;
-    traits.capabilities.cache_persistence = flm::backend::CachePersistence::kNone;
-    traits.capabilities.strict_capacity_enforcement = true;
-    if (features.has(flm::backend::BackendFeature::kChatBatch)) {
-        traits.capabilities.batch_mode = flm::backend::BatchMode::kStaticRequestBatch;
-        traits.capabilities.max_batch_slots = 32;
-    }
     return traits;
 }
 

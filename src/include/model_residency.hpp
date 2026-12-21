@@ -125,6 +125,63 @@ constexpr EvictionDecision evaluate_eviction(const ResidentState& r,
             p.hot_context_idle_ttl_s - r.idle_seconds};
 }
 
+struct SlotSnapshot {
+    bool occupied = false;
+    ResidentState resident{};
+    bool calibrated = false;
+    std::string_view residency_group{};
+    std::uint64_t peak_mib = 0;
+};
+
+struct LoadEvictionPlan {
+    bool blocked = false;
+    bool blocked_by_peer = false;
+    bool evict_peer = false;
+    const char* peer_evict_reason = nullptr;
+    EvictionDecision decision{};
+};
+
+// Unified non-destructive eviction planner shared by ensure_model_loaded() and
+// collect_route_snapshot(): evaluates both target and peer before any slot is evicted.
+constexpr LoadEvictionPlan plan_load_eviction(const SlotSnapshot& target,
+                                              const SlotSnapshot& peer,
+                                              std::string_view incoming_group,
+                                              std::uint64_t incoming_peak_mib,
+                                              std::uint64_t available_mib,
+                                              const EvictionPolicy& policy) noexcept {
+    LoadEvictionPlan plan{};
+    if (target.occupied) {
+        const auto target_decision = evaluate_eviction(target.resident, policy);
+        if (target_decision.action == EvictionAction::Block) {
+            plan.blocked = true;
+            plan.blocked_by_peer = false;
+            plan.decision = target_decision;
+            return plan;
+        }
+    }
+    if (peer.occupied) {
+        const bool peer_ok = peer.calibrated && peers_compatible(incoming_group, peer.residency_group);
+        std::uint64_t effective_available = available_mib;
+        if (target.occupied && effective_available > 0) {
+            effective_available = (effective_available > UINT64_MAX - target.peak_mib)
+                ? UINT64_MAX
+                : (effective_available + target.peak_mib);
+        }
+        if (const char* reason = fallback_reason(effective_available, incoming_peak_mib, peer_ok)) {
+            plan.evict_peer = true;
+            plan.peer_evict_reason = reason;
+            const auto peer_decision = evaluate_eviction(peer.resident, policy);
+            if (peer_decision.action == EvictionAction::Block) {
+                plan.blocked = true;
+                plan.blocked_by_peer = true;
+                plan.decision = peer_decision;
+                return plan;
+            }
+        }
+    }
+    return plan;
+}
+
 // Only a typed allocation failure justifies evicting a healthy, evictable peer.
 // Callers pass has_evictable_peer = (peer != nullptr && peer is not eviction-blocked).
 template<class Load, class Evict>
