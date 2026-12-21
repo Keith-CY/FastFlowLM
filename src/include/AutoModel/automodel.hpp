@@ -184,6 +184,8 @@ protected:
 	flm::backend::BackendTraits backend_traits_;
 	/// \brief effective context ceiling enforced at load time and by set_max_length()
 	std::uint32_t effective_context_limit_ = 0;
+	/// \brief deferred _prefix_legacy_path() forget_all() executed only after capacity validation passes
+	bool pending_prefix_forget_ = false;
 	/// \brief a non-owning view of backend_'s engine, or null when none is loaded
 	causal_lm* lm_engine = nullptr;
 	std::unique_ptr<Tokenizer> tokenizer = nullptr;

@@ -137,7 +137,6 @@ struct LoadEvictionPlan {
     bool blocked = false;
     bool blocked_by_peer = false;
     bool evict_peer = false;
-    const char* peer_evict_reason = nullptr;
     EvictionDecision decision{};
 };
 
@@ -167,9 +166,8 @@ constexpr LoadEvictionPlan plan_load_eviction(const SlotSnapshot& target,
                 ? UINT64_MAX
                 : (effective_available + target.peak_mib);
         }
-        if (const char* reason = fallback_reason(effective_available, incoming_peak_mib, peer_ok)) {
+        if (fallback_reason(effective_available, incoming_peak_mib, peer_ok) != nullptr) {
             plan.evict_peer = true;
-            plan.peer_evict_reason = reason;
             const auto peer_decision = evaluate_eviction(peer.resident, policy);
             if (peer_decision.action == EvictionAction::Block) {
                 plan.blocked = true;

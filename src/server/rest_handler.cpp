@@ -4156,6 +4156,9 @@ void RestHandler::run_chat_turn(const json& request, chat_sink& protocol_sink,
                 generating = true;
                 do_generate(ostream);
                 generating = false;
+                if (batched && batch_job && batch_job->context_tokens > 0) {
+                    stats_guard.batched_tokens = static_cast<std::size_t>(batch_job->context_tokens);
+                }
                 if (trace_decode) {
                     std::fprintf(stderr, "\nflm.test_decode_end model=%s tokens=%d cancelled=%d\n", chat->tag.c_str(),
                                  static_cast<int>(meta_info.generated_tokens), meta_info.stop_reason == CANCEL_DETECTED);
@@ -4236,12 +4239,18 @@ void RestHandler::run_chat_turn(const json& request, chat_sink& protocol_sink,
                 start.content_logprobs = [&lstream](const std::string& content) { return lstream->aligner().take_content(content); };
             }
             stats_guard.touched = true;
+            if (batched && batch_job && batch_job->context_tokens > 0) {
+                stats_guard.batched_tokens = static_cast<std::size_t>(batch_job->context_tokens);
+            }
             sink.on_start(start);
             header_print("FLM", "Start generating...");
             const auto prof_generate_start = flm_prof::now();
             try {
                 response_text = do_generate(out);
                 out.flush();
+                if (batched && batch_job && batch_job->context_tokens > 0) {
+                    stats_guard.batched_tokens = static_cast<std::size_t>(batch_job->context_tokens);
+                }
                 flm_prof::since("rest.generate", prof_generate_start);
             } catch (const ModelRequestError& error) {
                 sink.on_error(model_error(error));

@@ -473,6 +473,7 @@ std::string AutoModel::generate_with_prompt(
 }
 
 size_t AutoModel::_prefix_resume(PrefixSlotCache& cache, const std::vector<int>& full_tokens, const std::vector<uint64_t>& image_hashes) {
+    this->pending_prefix_forget_ = false;
     std::vector<int> matched;
     cache.begin_report();
     const auto prof_lookup_start = flm_prof::now();
@@ -515,7 +516,9 @@ bool AutoModel::_prefix_slot_mode(const chat_meta_info_t& meta_info, size_t n_to
 
 void AutoModel::_prefix_legacy_path() {
     if (this->prefix_cache_.enabled()) {
-        this->prefix_cache_.forget_all();
+        // Defer forget_all() until after _shared_insert() validates capacity so a
+        // rejected HTTP 400 on /api/chat, /api/generate, or /v1/completions never wipes saved slots.
+        this->pending_prefix_forget_ = true;
     }
 }
 
@@ -711,12 +714,16 @@ bool AutoModel::_shared_insert(chat_meta_info_t& meta_info, std::vector<int>& to
     const std::optional<size_t> planned_skip = sample_next ? std::exchange(this->planned_skip_, std::nullopt) : std::nullopt;
     std::optional<std::vector<prompt_media_t>> planned_media;
     if (sample_next) planned_media = std::exchange(this->planned_media_, std::nullopt);
+    const bool forget_prefix_slots = sample_next ? std::exchange(this->pending_prefix_forget_, false) : false;
     if (sample_next) {
         this->_validate_prompt_capacity(meta_info, tokens.size(), 0, requested_max_new_tokens);
     } else {
         this->_shared_validate_capacity(tokens.size(), std::nullopt, 0, 0);
     }
 
+    if (forget_prefix_slots && this->prefix_cache_.enabled()) {
+        this->prefix_cache_.forget_all();
+    }
     // Server-side prompt-cache miss clear is deferred until capacity validation passes,
     // so a rejected HTTP 400 request never destroys the resident conversation's KV cache.
     if (sample_next && meta_info.clear_context_on_miss) {
